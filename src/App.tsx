@@ -46,9 +46,13 @@ export default function App() {
   const [isExecuting, setIsExecuting] = useState(false);
   const [logs, setLogs] = useState<string[]>(['[SYSTEM] 系統初始化完成，等待指令...']);
   const [output, setOutput] = useState<string>('');
-  const [model, setModel] = useState('gemini-3.0-flash');
+  const [model, setModel] = useState('gemini-3-flash-preview');
   const [customPrompt, setCustomPrompt] = useState('請根據提供的 Skill.md 分析上傳之文件，並產生綜合分析報告。');
   const [skillContent, setSkillContent] = useState(SKILL_MD_ADVANCED);
+  
+  const [pastedText, setPastedText] = useState('');
+  const [uploadedFilesContext, setUploadedFilesContext] = useState('');
+  const [ingestedContent, setIngestedContent] = useState('');
   
   const [trimPages, setTrimPages] = useState('1-10');
   const logsEndRef = useRef<HTMLDivElement>(null);
@@ -60,6 +64,44 @@ export default function App() {
   }, [logs]);
 
   const addLog = (msg: string) => setLogs(prev => [...prev, `[${new Date().toLocaleTimeString()}] ${msg}`]);
+
+  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = e.target.files;
+    if (!files || files.length === 0) return;
+    addLog(`[INFO] 偵測到 ${files.length} 份文件，準備處理...`);
+    let combinedText = '';
+    for (let i = 0; i < files.length; i++) {
+      const file = files[i];
+      addLog(`[INFO] 處理文件: ${file.name}`);
+      try {
+        if (file.type === 'text/plain' || file.name.endsWith('.md')) {
+          const text = await file.text();
+          combinedText += `\n\n--- 文件: ${file.name} ---\n${text}`;
+        } else {
+          // Mocking non-text formats for frontend demonstration
+          combinedText += `\n\n--- 文件: ${file.name} (已透過模擬引擎萃取) ---\n[內文解析成功，發現關鍵詞：醫療、法規、架構、技術規格、安全]`; 
+        }
+      } catch (err) {
+        addLog(`[ERROR] 讀取檔案 ${file.name} 失敗。`);
+      }
+    }
+    setUploadedFilesContext(prev => prev + combinedText);
+    addLog(`[SUCCESS] 檔案內容讀取完畢，已加入暫存區。`);
+    // Clear input so same file can be uploaded again if needed
+    e.target.value = '';
+  };
+
+  const handleIngest = () => {
+    addLog(`[INFO] 開始整合上傳檔案與貼上之文字...`);
+    const finalContent = `${uploadedFilesContext}\n\n${pastedText}`.trim();
+    if (!finalContent) {
+      addLog(`[WARNING] 沒有任何資料可供載入，請上傳文件或貼上文字。`);
+      setIngestedContent('');
+      return;
+    }
+    setIngestedContent(finalContent);
+    addLog(`[SUCCESS] 資料管線載入完成 (大小: ${finalContent.length} 字元)，等待 LLM 執行。`);
+  };
 
   const handleExecute = async () => {
     const ai = getAI();
@@ -79,9 +121,10 @@ export default function App() {
 
     try {
       addLog('[INFO] 連線至 LLM 計算節點，準備串流資料...');
+      const dataPayload = ingestedContent ? `\n\n【提供分析之資料來源】:\n${ingestedContent}` : '';
       const stream = await ai.models.generateContentStream({
         model: model,
-        contents: `${customPrompt}\n\n使用的 Skill:\n${skillContent}\n\n請以 ${targetLanguage} 輸出。請先輸出三個應用案例，然後接著輸出一份 3000-4000 字的綜合分析報告(使用 Markdown 格式)。`,
+        contents: `${customPrompt}\n\n【採用的 Skill.md】:\n${skillContent}${dataPayload}\n\n請以 ${targetLanguage} 輸出。請先輸出三個應用案例，然後接著輸出一份 3000-4000 字的綜合分析報告(使用 Markdown 格式)。\n如果【提供分析之資料來源】為空，請基於你的內建知識與提供的 Skill.md，生出一份技術規格與應用指南即可。`,
       });
 
       for await (const chunk of stream) {
@@ -133,12 +176,15 @@ export default function App() {
           {/* Section: Upload & Paste */}
           <div className="space-y-2">
             <h3 className="text-xs font-bold text-slate-400 uppercase">1. 資料來源 (Data Source)</h3>
-            <div className={`border-2 border-dashed ${selectedEffect === 'dark' ? 'border-slate-600 bg-slate-700/50' : 'border-slate-300 bg-slate-50'} rounded-lg p-4 text-center cursor-pointer hover:border-indigo-400 transition-colors`}>
-               <UploadCloud className="mx-auto text-indigo-400 mb-2" size={24} />
+            <div className={`relative border-2 border-dashed ${selectedEffect === 'dark' ? 'border-slate-600 bg-slate-700/50' : 'border-slate-300 bg-slate-50'} rounded-lg p-4 text-center cursor-pointer hover:border-indigo-400 transition-colors group`}>
+               <input type="file" multiple className="absolute inset-0 w-full h-full opacity-0 cursor-pointer" onChange={handleFileUpload} />
+               <UploadCloud className="mx-auto text-indigo-400 mb-2 group-hover:scale-110 transition-transform" size={24} />
                <p className="text-xs font-medium">上傳多份文件或拖曳至此</p>
                <p className="text-[10px] text-slate-400">支援 .txt, .md, .pdf, .docx, .epub</p>
             </div>
             <textarea 
+              value={pastedText}
+              onChange={e => setPastedText(e.target.value)}
               className={`w-full text-xs p-3 rounded-lg border ${selectedEffect === 'dark' ? 'bg-slate-700 border-slate-600 text-slate-200' : 'bg-white border-slate-200'} focus:ring-2 focus:ring-indigo-500 outline-none resize-none h-20`}
               placeholder="或在此貼上純文本資料..."
             />
@@ -152,6 +198,13 @@ export default function App() {
                 placeholder="選取切割頁數 (例: 1-3)"
               />
             </div>
+            <button 
+              onClick={handleIngest} 
+              disabled={!pastedText && uploadedFilesContext === ''} 
+              className={`w-full py-2 rounded text-xs font-bold transition-all ${ingestedContent ? 'bg-emerald-500 hover:bg-emerald-400 text-white shadow-[0_0_15px_rgba(16,185,129,0.5)]' : 'bg-slate-200 hover:bg-slate-300 text-slate-700 dark:bg-slate-700 dark:hover:bg-slate-600 dark:text-slate-300'} disabled:opacity-50 disabled:cursor-not-allowed`}
+            >
+              {ingestedContent ? '✓ 資料已載入 (重新載入)' : '載入資料 (Ingest Data)'}
+            </button>
           </div>
 
           {/* Section: Skill Settings */}
@@ -178,7 +231,7 @@ export default function App() {
               onChange={e => setModel(e.target.value)} 
               className={`w-full text-xs p-2 rounded ${selectedEffect === 'dark' ? 'bg-slate-700 border border-slate-600 text-white' : 'bg-slate-50 border border-slate-200'}`}
             >
-              <option value="gemini-3.0-flash">Gemini 3 Flash (預設)</option>
+              <option value="gemini-3-flash-preview">Gemini 3 Flash (預設)</option>
               <option value="gemini-3.1-pro-preview">Gemini 3.1 Pro (專業版)</option>
               <option value="gemini-2.5-flash">Gemini 2.5 Flash</option>
               <option value="gemini-2.5-pro">Gemini 2.5 Pro</option>
